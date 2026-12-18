@@ -14,16 +14,16 @@
     "volt": 12.8,
     "use": 90,
     "conso": 330,
-    "soc0": 20,
+    "soc0": 100,
     "seuil": 20,
     "gust": 70,
     "gustBas": 60,
     "scen": "flat"
   },
   "mesure": {
-    "tension": 13,
+    "tension": 13.6,
     "date": "2026-12-18",
-    "charge": 20,
-    "quand": "2026-12-18T12:35:29.598Z"
+    "charge": 100,
+    "quand": "2026-12-18T12:36:15.722Z"
   }
 }
