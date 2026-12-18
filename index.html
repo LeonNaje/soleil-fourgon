@@ -48,6 +48,8 @@ th:first-child,td:first-child{text-align:left}
 td.bas{color:var(--bad);font-weight:700}
 .aide{display:block;font-size:.78rem;margin-top:3px;min-height:1em}
 .aide.err{color:var(--bad)}
+#jetonBloc{margin-top:10px}
+#jetonBloc .notes{margin:8px 0}
 .notes{font-size:.85rem;color:var(--mute)}
 .notes li{margin-bottom:4px}
 </style>
@@ -66,6 +68,24 @@ td.bas{color:var(--bad);font-weight:700}
   <p id="etat" role="status"></p>
 </section>
 
+<section class="carte" id="mesureCarte">
+  <h2>Tension de la batterie</h2>
+  <p class="sub" id="mesureDerniere">Aucune mesure enregistrée.</p>
+  <form class="recherche" id="formMesure">
+    <input id="vmes" type="text" inputmode="decimal" placeholder="Tension lue, ex. 13,2" aria-label="Tension lue sur la batterie (V)" autocomplete="off">
+    <button type="submit">Enregistrer</button>
+  </form>
+  <p id="vmesInfo" class="aide" role="status"></p>
+  <details id="jetonBloc">
+    <summary>Clé GitHub (pour mettre à jour le widget)</summary>
+    <p class="notes">Sans clé, la mesure n’est gardée que sur cet appareil. Avec une clé, « Enregistrer » met aussi à jour <b>config.json</b> sur GitHub, que lit le widget. Crée une clé « fine-grained » limitée au seul dépôt <b>soleil-fourgon</b>, avec la permission <b>Contents : Read and write</b>. Elle reste sur cet appareil uniquement.</p>
+    <form class="recherche" id="formJeton">
+      <input id="jeton" type="password" placeholder="github_pat_…" aria-label="Clé GitHub" autocomplete="off">
+      <button type="submit">Mémoriser</button>
+    </form>
+  </details>
+</section>
+
 <details class="carte" id="reglages">
   <summary>Réglages du fourgon</summary>
   <div class="grille">
@@ -78,8 +98,7 @@ td.bas{color:var(--bad);font-weight:700}
     <label>Tension (V)<input id="volt" type="number" inputmode="decimal" min="6" step="0.1"></label>
     <label>Part utilisable (%)<input id="use" type="number" inputmode="decimal" min="10" max="100" step="5"></label>
     <label>Consommation (Wh par jour)<input id="conso" type="number" inputmode="decimal" min="0" step="50"></label>
-    <label>Charge de départ (%)<input id="soc0" type="number" inputmode="decimal" min="0" max="100" step="5"></label>
-    <label>Tension mesurée au repos (V, facultatif)<input id="vmes" type="number" inputmode="decimal" min="6" max="60" step="0.01" placeholder="ex. 13,20"><span id="vmesInfo" class="aide" role="status"></span></label>
+    <label>Charge de départ, si pas de mesure (%)<input id="soc0" type="number" inputmode="decimal" min="0" max="100" step="5"></label>
     <label>Seuil d’alerte (%)<input id="seuil" type="number" inputmode="decimal" min="0" max="100" step="5"></label>
     <label>Le tracker se couche au-dessus de (km/h)<input id="gust" type="number" inputmode="decimal" min="10" max="150" step="5"></label>
     <label>Il se relève sous (km/h)<input id="gustBas" type="number" inputmode="decimal" min="5" max="150" step="5"></label>
@@ -113,7 +132,7 @@ td.bas{color:var(--bad);font-weight:700}
     <li>Le bilan de batterie est simplifié (un solde par jour). La charge la plus basse tombe en réalité juste avant le lever du soleil, donc garde de la marge.</li>
     <li>Le tracker suppose un panneau qui suit le soleil par temps clair et se couche à plat par ciel couvert. Il se couche quand les rafales prévues dépassent le seuil haut, reste à plat jusqu’au seuil bas, puis perd environ 20 minutes avant de se relever. Les prévisions de rafales sont souvent plus faibles que le vent réel sur un emplacement exposé : prends un seuil plus bas que le vrai. La consommation du tracker n’est pas comptée.</li>
     <li>Le panneau horizontal et le panneau incliné sont supposés tenir au vent sans se coucher (installation fixe bien ancrée). Seul le tracker se couche, par protection, ce qui lui coûte de la production les jours de vent.</li>
-    <li>La tension mesurée donne seulement une idée de la charge : sur une batterie LiFePO4, elle varie très peu entre 20 et 90 %. Mesure batterie au repos (au moins 30 minutes sans charge ni consommation). Un shunt ou le % affiché par le BMS est plus fiable.</li>
+    <li>La tension mesurée donne seulement une idée de la charge : sur une batterie LiFePO4, elle varie très peu entre 20 et 90 %. Mesure batterie au repos (au moins 30 minutes sans charge ni consommation). Après une mesure, la charge est recalculée jour par jour avec la météo réelle puis prévue : plus la mesure est ancienne, moins l’estimation est sûre.</li>
     <li>Données météo : Open-Meteo (usage personnel gratuit).</li>
   </ul>
 </section>
@@ -177,23 +196,89 @@ function chargeDepuisTension(v, nominal){
   }
   return 100;
 }
-function appliquerTension(){
+const pad = n => String(n).padStart(2, "0");
+const dateLocale = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+const aujourdhui = () => dateLocale(new Date());
+const ecartJours = (a, b) => Math.round((Date.parse(b + "T12:00:00Z") - Date.parse(a + "T12:00:00Z")) / 864e5);
+const v1 = v => v.toLocaleString("fr-FR", {minimumFractionDigits:1, maximumFractionDigits:2});
+let chargeMatin = null;
+
+function afficherMesure(){
+  const m = S.mesure, e = $("mesureDerniere");
+  if (!m) { e.textContent = "Aucune mesure enregistrée : la page part de la « charge de départ » des réglages."; return; }
+  let t = "Dernière mesure : " + v1(m.tension) + " V le " + nomJour(m.date) + " (≈ " + m.charge + " %)";
+  if (chargeMatin !== null && m.date !== aujourdhui()) t += " · estimée ce matin : ≈ " + Math.round(chargeMatin) + " %";
+  e.textContent = t + ".";
+}
+
+const DEPOT = "https://api.github.com/repos/leonnaje/soleil-fourgon/contents/config.json";
+const deB64 = b => new TextDecoder().decode(Uint8Array.from(atob(b.replace(/\s/g, "")), c => c.charCodeAt(0)));
+const enB64 = t => { let r = ""; new TextEncoder().encode(t).forEach(o => r += String.fromCharCode(o)); return btoa(r); };
+function configActuelle(lieuDefaut){
+  const reg = {}; for (const k in DEF) reg[k] = S[k]; reg.scen = S.scen;
+  const L = lieu ? {nom: lieu.nom, latitude: Math.round(lieu.latitude * 10) / 10, longitude: Math.round(lieu.longitude * 10) / 10} : lieuDefaut;
+  const cfg = {lieu: L, reglages: reg};
+  if (S.mesure) cfg.mesure = S.mesure;
+  return cfg;
+}
+async function envoyerGitHub(jeton){
+  const h = {Authorization: "Bearer " + jeton, Accept: "application/vnd.github+json"};
+  const r = await fetch(DEPOT + "?ref=main", {headers: h, cache: "no-store"});
+  if (!r.ok) throw r.status;
+  const f = await r.json();
+  let ancien = {};
+  try { ancien = JSON.parse(deB64(f.content)); } catch(e){}
+  const cfg = configActuelle(ancien.lieu);
+  const w = await fetch(DEPOT, {method: "PUT", headers: h, body: JSON.stringify({
+    message: "Mesure batterie : " + S.mesure.tension + " V", branch: "main", sha: f.sha,
+    content: enB64(JSON.stringify(cfg, null, 2) + "\n")})});
+  if (!w.ok) throw w.status;
+}
+
+async function enregistrerMesure(){
   const info = $("vmesInfo");
-  const brut = String($("vmes").value).trim();
   info.className = "aide";
-  if (!brut) { info.textContent = ""; return; }
   lireReglages();
-  const v = parseFloat(brut.replace(",", "."));
+  const v = parseFloat(String($("vmes").value).trim().replace(",", "."));
   const p = isFinite(v) ? chargeDepuisTension(v, S.volt) : null;
   if (p === null) {
     info.className = "aide err";
-    info.textContent = "Tension improbable pour une batterie lithium de " + S.volt + " V. Vérifie la mesure.";
+    info.textContent = "Tension improbable pour une batterie lithium de " + v1(S.volt) + " V. Vérifie la mesure.";
     return;
   }
-  const arrondi = Math.round(p / 5) * 5;
-  $("soc0").value = arrondi;
-  info.textContent = "≈ " + arrondi + " % reporté dans « Charge de départ ». Estimation approximative : mesure après 30 min sans charge ni consommation, et corrige à la main si ton afficheur donne mieux.";
-  if (lieu) prevoir(); else lireReglages();
+  S.mesure = {tension: Math.round(v * 100) / 100, date: aujourdhui(), charge: Math.round(p), quand: new Date().toISOString()};
+  S.soc0 = Math.round(p);
+  ecrireReglages(); sauver(); $("vmes").value = "";
+  afficherMesure();
+  if (lieu) prevoir();
+  const jeton = lireJeton();
+  if (!jeton) { info.textContent = "Mesure gardée sur cet appareil. Ajoute une clé GitHub (ci-dessous) pour que le widget la voie."; return; }
+  info.textContent = "Envoi vers GitHub…";
+  try {
+    await envoyerGitHub(jeton);
+    info.textContent = "Enregistré. Le site se met à jour d’ici 1 à 2 minutes ; le widget suivra à sa prochaine actualisation.";
+  } catch(e) {
+    info.className = "aide err";
+    info.textContent = e === 401 ? "Clé GitHub refusée (expirée ou mal copiée). La mesure reste gardée sur cet appareil."
+      : (e === 403 || e === 404) ? "Cette clé n’a pas le droit d’écrire dans le dépôt soleil-fourgon (permission Contents : Read and write). Mesure gardée sur cet appareil."
+      : e === 409 ? "Conflit avec une autre mise à jour : réessaie dans un instant."
+      : "Impossible de joindre GitHub. La mesure reste gardée sur cet appareil ; réessaie plus tard.";
+  }
+}
+function lireJeton(){ try { return localStorage.getItem("soleilFourgonJeton") || ""; } catch(e){ return ""; } }
+function majJeton(){ $("jeton").value = ""; $("jeton").placeholder = lireJeton() ? "Clé mémorisée (laisse vide + Mémoriser pour l’effacer)" : "github_pat_…"; }
+
+/* Récupère la dernière mesure publiée (si elle a été faite sur un autre appareil). */
+async function synchroniser(){
+  try {
+    const r = await fetch("config.json?t=" + Date.now(), {cache: "no-store"});
+    if (!r.ok) return;
+    const m = (await r.json()).mesure;
+    if (m && m.quand && (!S.mesure || m.quand > S.mesure.quand)) {
+      S.mesure = m; S.soc0 = m.charge; ecrireReglages(); sauver(); afficherMesure();
+      if (lieu) prevoir();
+    }
+  } catch(e){}
 }
 
 /* ---------- messages ---------- */
@@ -234,12 +319,13 @@ function choisir(p){
 async function prevoir(){
   if (!lieu) return;
   lireReglages();
-  const cle = [lieu.latitude, lieu.longitude, S.tilt, S.cap].join("|");
+  const passe = S.mesure ? Math.min(92, Math.max(0, ecartJours(S.mesure.date, aujourdhui()))) : 0;
+  const cle = [lieu.latitude, lieu.longitude, S.tilt, S.cap, passe].join("|");
   if (cache && cache.cle === cle && Date.now() - cache.t < 600000) { afficher(cache.json); return; }
   msg("Récupération des prévisions…");
   const url = "https://api.open-meteo.com/v1/forecast?latitude=" + lieu.latitude + "&longitude=" + lieu.longitude
     + "&hourly=shortwave_radiation,direct_normal_irradiance,diffuse_radiation,global_tilted_irradiance,wind_gusts_10m"
-    + "&tilt=" + S.tilt + "&azimuth=" + SoleilCalc.azimutApi(S.cap) + "&wind_speed_unit=kmh&forecast_days=7&timezone=auto";
+    + "&tilt=" + S.tilt + "&azimuth=" + SoleilCalc.azimutApi(S.cap) + "&wind_speed_unit=kmh&forecast_days=7&timezone=auto" + (passe ? "&past_days=" + passe : "");
   try {
     const r = await fetch(url);
     if (!r.ok) throw new Error("http " + r.status);
@@ -254,16 +340,21 @@ async function prevoir(){
 
 /* ---------- calculs (fichier calc.js, partagé avec le futur script d’alerte) ---------- */
 function calculer(json){ return SoleilCalc.calculer(json, S, lieu); }
-function simulerBatterie(jours, cap){
-  const res = {};
+/* Solde jour par jour, en partant de la mesure (le matin du jour de mesure) ou de la charge de départ.
+   Rend la charge en fin de journée à partir d'aujourd'hui, et la charge estimée ce matin. */
+function simulerBatterie(tous, cap, iDep, iAuj){
+  const res = {}, matin = {};
+  const depart = S.mesure ? S.mesure.charge : S.soc0;
   SCEN.forEach(([c]) => {
-    let soc = cap * S.soc0 / 100;
-    res[c] = jours.map(j => {
-      soc = Math.min(cap, Math.max(0, soc + j[c] - S.conso));
-      return soc / cap * 100;
-    });
+    let soc = cap * depart / 100;
+    res[c] = [];
+    for (let i = iDep; i < tous.length; i++) {
+      if (i === iAuj) matin[c] = soc / cap * 100;
+      soc = Math.min(cap, Math.max(0, soc + tous[i][c] - S.conso));
+      if (i >= iAuj) res[c].push(soc / cap * 100);
+    }
   });
-  return res;
+  return {res, matin};
 }
 
 /* ---------- affichage ---------- */
@@ -273,9 +364,13 @@ const wh = v => Math.round(v).toLocaleString("fr-FR") + " Wh";
 
 function afficher(json){
   lireReglages();
-  const jours = calculer(json);
+  const tous = calculer(json);
+  let iAuj = tous.findIndex(j => j.jour === aujourdhui()); if (iAuj < 0) iAuj = 0;
+  let iDep = S.mesure ? tous.findIndex(j => j.jour === S.mesure.date) : -1; if (iDep < 0 || iDep > iAuj) iDep = iAuj;
+  const jours = tous.slice(iAuj, iAuj + 7);
   const cap = S.ah * S.nb * S.volt * S.use / 100;
-  const soc = simulerBatterie(jours, cap);
+  const sim = simulerBatterie(tous.slice(0, iAuj + 7), cap, iDep, iAuj), soc = sim.res;
+  chargeMatin = sim.matin[S.scen] ?? null; afficherMesure();
   const nomsScen = {flat:"Horizontal", tilt:"Incliné à " + S.tilt + "° · " + orientation(S.cap), track:"Tracker 2 axes"};
   const couleur = {flat:"var(--flat)", tilt:"var(--tilt)", track:"var(--track)"};
 
@@ -330,11 +425,7 @@ function afficher(json){
     });
   });
 
-  const reg = {}; for (const k in DEF) reg[k] = S[k]; reg.scen = S.scen;
-  $("cfgTexte").value = JSON.stringify({
-    lieu: {nom: lieu.nom, latitude: Math.round(lieu.latitude * 10) / 10, longitude: Math.round(lieu.longitude * 10) / 10},
-    reglages: reg
-  }, null, 2);
+  $("cfgTexte").value = JSON.stringify(configActuelle(null), null, 2);
   $("alerteCarte").hidden = false;
   $("resultat").hidden = false; $("socCarte").hidden = false;
   msg("Prévisions de " + new Date().toLocaleTimeString("fr-FR", {hour:"2-digit", minute:"2-digit"}) + ".");
@@ -347,7 +438,15 @@ if (lieu) { $("ville").value = lieu.nom; prevoir(); }
 $("formVille").addEventListener("submit", e => { e.preventDefault(); chercher(); });
 for (const k in DEF) $(k).addEventListener("change", () => { if (lieu) prevoir(); else lireReglages(); });
 $("scen").addEventListener("change", () => { if (lieu) prevoir(); else lireReglages(); });
-$("vmes").addEventListener("change", appliquerTension);
+$("formMesure").addEventListener("submit", e => { e.preventDefault(); enregistrerMesure(); });
+$("formJeton").addEventListener("submit", e => {
+  e.preventDefault();
+  const t = $("jeton").value.trim();
+  try { if (t) localStorage.setItem("soleilFourgonJeton", t); else localStorage.removeItem("soleilFourgonJeton"); } catch(err){}
+  majJeton();
+  $("vmesInfo").className = "aide"; $("vmesInfo").textContent = t ? "Clé mémorisée sur cet appareil." : "Clé effacée de cet appareil.";
+});
+majJeton(); afficherMesure(); synchroniser();
 $("cfgCopier").addEventListener("click", async () => {
   const b = $("cfgCopier"); $("cfgTexte").select();
   try { await navigator.clipboard.writeText($("cfgTexte").value); b.textContent = "Copié"; }

@@ -3,10 +3,14 @@
 ## 2026-12-18
 
 ### Ajouté
-- Réglages : champ « Tension mesurée au repos (V) », facultatif. Il estime la
-  charge d'une batterie LiFePO4 à partir de la tension et pré-remplit
-  « Charge de départ (%) », qui reste modifiable à la main. L'estimation est
-  approximative (courbe de tension très plate sur le lithium).
+- Carte « Tension de la batterie » : on saisit la tension lue sur la batterie
+  (LiFePO4), la page en déduit la charge et la garde avec sa date.
+- Bouton « Enregistrer » : avec une clé GitHub (limitée au dépôt), la mesure
+  est aussi écrite dans config.json, que lit le widget Android.
+- La charge est recalculée depuis le jour de la mesure : météo passée réelle
+  jusqu'à aujourd'hui, puis prévisions. Estimation de la charge « ce matin ».
+- Au chargement, la page reprend la mesure publiée si elle est plus récente
+  (mesure faite depuis un autre appareil).
 
 ## 2026-11-18
 
