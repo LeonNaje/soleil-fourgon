@@ -15,7 +15,7 @@
     "use": 90,
     "conso": 330,
     "soc0": 80,
-    "seuil": 30,
+    "seuil": 20,
     "gust": 50,
     "gustBas": 40,
     "scen": "flat"
