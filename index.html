@@ -46,6 +46,8 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 th,td{padding:6px 4px;text-align:right;border-top:1px solid var(--line)}
 th:first-child,td:first-child{text-align:left}
 td.bas{color:var(--bad);font-weight:700}
+.aide{display:block;font-size:.78rem;margin-top:3px;min-height:1em}
+.aide.err{color:var(--bad)}
 .notes{font-size:.85rem;color:var(--mute)}
 .notes li{margin-bottom:4px}
 </style>
@@ -77,6 +79,7 @@ td.bas{color:var(--bad);font-weight:700}
     <label>Part utilisable (%)<input id="use" type="number" inputmode="decimal" min="10" max="100" step="5"></label>
     <label>Consommation (Wh par jour)<input id="conso" type="number" inputmode="decimal" min="0" step="50"></label>
     <label>Charge de départ (%)<input id="soc0" type="number" inputmode="decimal" min="0" max="100" step="5"></label>
+    <label>Tension mesurée au repos (V, facultatif)<input id="vmes" type="number" inputmode="decimal" min="6" max="60" step="0.01" placeholder="ex. 13,20"><span id="vmesInfo" class="aide" role="status"></span></label>
     <label>Seuil d’alerte (%)<input id="seuil" type="number" inputmode="decimal" min="0" max="100" step="5"></label>
     <label>Le tracker se couche au-dessus de (km/h)<input id="gust" type="number" inputmode="decimal" min="10" max="150" step="5"></label>
     <label>Il se relève sous (km/h)<input id="gustBas" type="number" inputmode="decimal" min="5" max="150" step="5"></label>
@@ -110,6 +113,7 @@ td.bas{color:var(--bad);font-weight:700}
     <li>Le bilan de batterie est simplifié (un solde par jour). La charge la plus basse tombe en réalité juste avant le lever du soleil, donc garde de la marge.</li>
     <li>Le tracker suppose un panneau qui suit le soleil par temps clair et se couche à plat par ciel couvert. Il se couche quand les rafales prévues dépassent le seuil haut, reste à plat jusqu’au seuil bas, puis perd environ 20 minutes avant de se relever. Les prévisions de rafales sont souvent plus faibles que le vent réel sur un emplacement exposé : prends un seuil plus bas que le vrai. La consommation du tracker n’est pas comptée.</li>
     <li>Le panneau horizontal et le panneau incliné sont supposés tenir au vent sans se coucher (installation fixe bien ancrée). Seul le tracker se couche, par protection, ce qui lui coûte de la production les jours de vent.</li>
+    <li>La tension mesurée donne seulement une idée de la charge : sur une batterie LiFePO4, elle varie très peu entre 20 et 90 %. Mesure batterie au repos (au moins 30 minutes sans charge ni consommation). Un shunt ou le % affiché par le BMS est plus fiable.</li>
     <li>Données météo : Open-Meteo (usage personnel gratuit).</li>
   </ul>
 </section>
@@ -155,6 +159,41 @@ function lireReglages(){
   S.scen = ["flat","tilt","track"].includes($("scen").value) ? $("scen").value : "flat";
   ecrireReglages();
   sauver();
+}
+
+/* ---------- charge estimée depuis la tension (LiFePO4, au repos) ----------
+   Tension par cellule -> % de charge. Valeurs indicatives : la courbe du lithium est très plate
+   entre 20 et 90 %, donc quelques centièmes de volt changent beaucoup l’estimation. */
+const LFP = [[2.50,0],[3.125,9],[3.20,14],[3.225,17],[3.25,20],[3.275,30],[3.2825,40],[3.2925,50],[3.30,60],[3.3125,70],[3.3175,80],[3.3325,90],[3.3625,99],[3.40,100]];
+function chargeDepuisTension(v, nominal){
+  const cellules = Math.max(1, Math.round(nominal / 3.2));
+  const c = v / cellules;
+  if (c < 2.4 || c > 3.65) return null;
+  if (c <= LFP[0][0]) return 0;
+  if (c >= LFP[LFP.length - 1][0]) return 100;
+  for (let i = 1; i < LFP.length; i++) {
+    const [v1, p1] = LFP[i - 1], [v2, p2] = LFP[i];
+    if (c <= v2) return p1 + (p2 - p1) * (c - v1) / (v2 - v1);
+  }
+  return 100;
+}
+function appliquerTension(){
+  const info = $("vmesInfo");
+  const brut = String($("vmes").value).trim();
+  info.className = "aide";
+  if (!brut) { info.textContent = ""; return; }
+  lireReglages();
+  const v = parseFloat(brut.replace(",", "."));
+  const p = isFinite(v) ? chargeDepuisTension(v, S.volt) : null;
+  if (p === null) {
+    info.className = "aide err";
+    info.textContent = "Tension improbable pour une batterie lithium de " + S.volt + " V. Vérifie la mesure.";
+    return;
+  }
+  const arrondi = Math.round(p / 5) * 5;
+  $("soc0").value = arrondi;
+  info.textContent = "≈ " + arrondi + " % reporté dans « Charge de départ ». Estimation approximative : mesure après 30 min sans charge ni consommation, et corrige à la main si ton afficheur donne mieux.";
+  if (lieu) prevoir(); else lireReglages();
 }
 
 /* ---------- messages ---------- */
@@ -308,6 +347,7 @@ if (lieu) { $("ville").value = lieu.nom; prevoir(); }
 $("formVille").addEventListener("submit", e => { e.preventDefault(); chercher(); });
 for (const k in DEF) $(k).addEventListener("change", () => { if (lieu) prevoir(); else lireReglages(); });
 $("scen").addEventListener("change", () => { if (lieu) prevoir(); else lireReglages(); });
+$("vmes").addEventListener("change", appliquerTension);
 $("cfgCopier").addEventListener("click", async () => {
   const b = $("cfgCopier"); $("cfgTexte").select();
   try { await navigator.clipboard.writeText($("cfgTexte").value); b.textContent = "Copié"; }
